@@ -212,3 +212,33 @@ def test_share_link_to_non_post_is_not_found(env, monkeypatch):
     with pytest.raises(download_post.PostDownloadError) as error:
         download_post.run(config, "https://www.reddit.com/r/pics/s/AbCdE12345")
     assert error.value.code == "not_found"
+
+
+def test_many_queued_jobs_are_not_trimmed(no_db_init):
+    """More posts than KEEP_JOBS at once: every queued job must survive until it runs."""
+    import threading
+
+    gate = threading.Event()
+
+    def runner(config, url, on_step=None):
+        gate.wait(5)
+        on_step(1, "Check link")
+        return {"url": url}
+
+    count = post_downloads.KEEP_JOBS + 15
+    jobs = [post_downloads.submit({}, f"https://redd.it/many{n}", runner=runner) for n in range(count)]
+    assert all(post_downloads.get_job(job["id"]) for job in jobs)
+    gate.set()
+    for _ in range(200):
+        if all(
+            post_downloads.get_job(j["id"]) is None
+            or post_downloads.get_job(j["id"])["status"] not in post_downloads.ACTIVE
+            for j in jobs
+        ):
+            break
+        time.sleep(0.05)
+    finished = [post_downloads.get_job(job["id"]) for job in jobs]
+    kept = [job for job in finished if job]
+    assert all(job["status"] == "success" for job in kept)
+    assert len(kept) == post_downloads.KEEP_JOBS  # only finished jobs are trimmed, oldest first
+    assert kept[-1]["id"] == jobs[-1]["id"]

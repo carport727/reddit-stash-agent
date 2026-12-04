@@ -67,11 +67,22 @@ def _read_jobs():
         return []
 
 
+def _trim(jobs):
+    """Keep every queued or running job and the newest KEEP_JOBS finished ones, in order.
+
+    Trimming queued jobs as well lost them when many posts were sent at once: the worker then
+    found no job to update and the download failed before it started.
+    """
+    finished = [job for job in jobs if job["status"] not in ACTIVE]
+    keep = {id(job) for job in finished[-KEEP_JOBS:]}
+    return [job for job in jobs if job["status"] in ACTIVE or id(job) in keep]
+
+
 def _write_jobs(jobs):
     os.makedirs(DATA_DIR, exist_ok=True)
     temp_file = JOBS_FILE + ".tmp"
     with open(temp_file, "w") as f:
-        json.dump(jobs[-KEEP_JOBS:], f, indent=2)
+        json.dump(_trim(jobs), f, indent=2)
     os.replace(temp_file, JOBS_FILE)
 
 
@@ -259,7 +270,7 @@ def _run(config, job_id, url, runner):
     _update(job_id, status="running", started_at=utc_now())
 
     def on_step(index, label):
-        step_count = get_job(job_id)["step_count"]
+        step_count = (get_job(job_id) or {}).get("step_count") or index
         _update(job_id, step=index, step_label=label, progress=round((index - 1) / step_count, 3))
 
     try:
